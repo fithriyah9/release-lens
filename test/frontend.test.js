@@ -3,41 +3,48 @@
 /**
  * ReleaseLens — frontend load-path regression tests (2026-12-04).
  *
- * Two bugs pinned here:
+ * Three rounds of bugs pinned here:
  *
- * 1. (round 1) src/frontend/app.js is a classic script in <head>, so
- *    it executes BEFORE the parser reaches <main id="app">. The old
- *    code captured document.getElementById('app') at script-evaluation
- *    time — null forever — and every render/error path then threw
- *    "Cannot set properties of null" inside a promise callback,
- *    leaving the static "Loading ReleaseLens…" text on screen forever
- *    on every site (found live on a clean-site production install;
- *    the backend resolver was healthy the whole time).
+ * 1. (round 1) The frontend script executes BEFORE the parser
+ *    reaches <main id="app">. Capturing getElementById('app') at
+ *    script-evaluation time yields null forever, and every render
+ *    then threw inside a promise callback — the static
+ *    "Loading ReleaseLens…" text stayed on screen forever on every
+ *    site (found live on a clean-site production install; the
+ *    backend resolver was healthy the whole time). The root element
+ *    is looked up lazily at render time; the fake DOM below keeps
+ *    returning null until the harness flips domReady.
  *
- * 2. (round 2) The frontend treated window.__bridge AS the
- *    @forge/bridge package API (bridge.invoke, bridge.view.getContext).
- *    The real global bridge exposes ONLY { callBridge, __SEMVER } —
- *    the package APIs are wrappers: invoke(fn, payload) is
- *    callBridge('invoke', { functionKey, payload }) and
- *    view.getContext() is callBridge('getContext') (verified against
- *    global-bridge.js and @forge/bridge 7.4.0 source). bridge.invoke
- *    is undefined in every real iframe, so the availability guard
- *    fired "Forge bridge unavailable" INSIDE Jira. Round-1 tests
- *    missed it because their mock bridge was shaped like the imagined
- *    package API; the mock below is shaped like the REAL global
- *    bridge, and two tests pin the readiness wait (bridge arriving
- *    late still loads; bridge never arriving ends in the honest
- *    error, not a spinner).
+ * 2. (round 2) window.__bridge is NOT the @forge/bridge API — the
+ *    global is only the transport { callBridge, __SEMVER }. Treating
+ *    it as the package (bridge.invoke / bridge.view.getContext)
+ *    fired the "Forge bridge unavailable" guard inside real Jira
+ *    pages. The UI now consumes the real package (bundled by
+ *    esbuild via entry.js), never the raw global.
  *
- * These tests run app.js in a vm with a fake DOM that reproduces the
- * real timing: getElementById('app') returns null until
- * DOMContentLoaded. They assert the page always reaches a readable
- * state: normal data, the no-fixVersion empty state, a resolver error
- * payload, an invoke rejection, and an invoke that never settles
- * (load watchdog). Plain node:test, no network, no Forge runtime.
- * NOTE: passing here is necessary, not sufficient — the bridge
- * handshake with a real host is only proven by live browser
- * verification against a real Jira site.
+ * 3. (round 3) "Failed to establish ready state with product" is
+ *    raised inside global-bridge.js: every callBridge awaits a
+ *    ONE-SHOT ready race (the host answering the bridge's "__ready"
+ *    request). If the race times out (20 s), the bridge is dead for
+ *    the life of the page and every later call rejects with the
+ *    same cached error — a page reload is the only fresh race.
+ *    Proven against the real global-bridge.js in a real browser
+ *    with a post-robot host: a silent host reproduces the live
+ *    error verbatim at 20.1 s, and an answering host renders this
+ *    UI end-to-end. boot() therefore retries a ready-state failure
+ *    with ONE bounded reload (sessionStorage mark, 10-minute
+ *    window); a second failure renders the honest error.
+ *
+ * The fakes below model the bridge's REAL initialization:
+ * loadPackage() mirrors @forge/bridge — it captures the transport's
+ * callBridge at "import" time and throws when the transport global
+ * is absent — and the fake transport models the ready race: with
+ * ready:'fail', EVERY callBridge rejects with the ready-state
+ * error, exactly like a bridge whose race already timed out.
+ *
+ * Plain node:test, no network, no Forge runtime. NOTE: passing here
+ * is necessary, not sufficient — the handshake with a real host is
+ * only proven by live browser verification against a real Jira site.
  */
 
 const { test } = require('node:test');
@@ -46,7 +53,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const APP_JS = fs.readFileSync(path.join(__dirname, '..', 'src', 'frontend', 'app.js'), 'utf8');
+const FRONTEND = path.join(__dirname, '..', 'src', 'frontend');
+const APP_JS = fs.readFileSync(path.join(FRONTEND, 'app.js'), 'utf8');
+const ENTRY_JS = fs.readFileSync(path.join(FRONTEND, 'entry.js'), 'utf8');
 
 function flush(times = 12) {
   let p = Promise.resolve();
@@ -56,18 +65,28 @@ function flush(times = 12) {
   return p;
 }
 
+function makeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+  };
+}
+
 /**
- * A mock shaped EXACTLY like the real Forge global bridge:
- * { callBridge, __SEMVER } and nothing else. `invoke` (the test's
- * resolver stub) is only reachable through callBridge('invoke', …),
- * and the context only through callBridge('getContext') — so a
- * frontend that reaches for bridge.invoke / bridge.view fails here
- * the same way it fails in a real iframe.
+ * A fake host TRANSPORT shaped exactly like the real global bridge
+ * ({ callBridge, __SEMVER } and nothing else). With ready:'fail' it
+ * models a bridge whose one-shot ready race already timed out:
+ * every call rejects with the ready-state error.
  */
-function makeGlobalBridge({ context, invoke }) {
+function makeTransport({ context, invoke, ready = 'ok' } = {}) {
   return {
     __SEMVER: '1.16.0',
     callBridge: (action, args) => {
+      if (ready === 'fail') {
+        return Promise.reject(new Error('Failed to establish ready state with product'));
+      }
       if (action === 'getContext') {
         return Promise.resolve(context || { extension: {} });
       }
@@ -80,31 +99,45 @@ function makeGlobalBridge({ context, invoke }) {
 }
 
 /**
- * Boot app.js with a fake global bridge + fake DOM. `domReady` flips
- * only when the captured DOMContentLoaded handler fires — mirroring
- * how a browser parser reaches <main id="app"> after head scripts
- * ran. Pass `bridge: null` to start with NO bridge on window; the
- * returned setBridge() installs one later (host still starting up).
- * Returns { el, fireTimers, setBridge }.
+ * Mirrors @forge/bridge's load semantics: the package captures the
+ * transport's callBridge at import time (out/invoke/invoke.js) and
+ * throws when the global is absent (out/bridge.js getCallBridge).
+ * The returned package exposes invoke + view.getContext, which are
+ * the wrappers over callBridge('invoke' | 'getContext').
  */
-async function boot({ context, invoke, fakeTimers = false, bridge } = {}) {
+function loadPackage(transport) {
+  if (!transport || typeof transport.callBridge !== 'function') {
+    throw new Error('Unable to establish a connection with the Custom UI bridge.');
+  }
+  const callBridge = transport.callBridge;
+  return {
+    invoke: (functionKey, payload) => callBridge('invoke', { functionKey, payload }),
+    view: { getContext: () => callBridge('getContext') },
+  };
+}
+
+/**
+ * Boot one "page load" of app.js: fresh vm + fresh DOM, shared
+ * sessionStorage (sessionStorage survives a reload in a real tab,
+ * so the ready-retry tests pass one storage across boots). The
+ * package is loaded from the transport exactly like entry.js does
+ * it; pass transport:null to model the package failing to load.
+ */
+async function bootPage({ context, invoke, ready = 'ok', fakeTimers = false, storage, transport } = {}) {
   const el = { innerHTML: '<p class="muted">Loading ReleaseLens…</p>' };
   let domReady = false;
-  let dclHandler = null;
   const timeoutCallbacks = [];
   const intervalCallbacks = new Map();
   let nextTimerId = 1;
   const document = {
     readyState: 'loading',
     getElementById: (id) => (domReady && id === 'app' ? el : null),
-    addEventListener: (ev, fn) => {
-      if (ev === 'DOMContentLoaded') dclHandler = fn;
-    },
+    addEventListener: () => {},
   };
   const win = {};
-  const globalBridge =
-    bridge === undefined ? makeGlobalBridge({ context, invoke }) : bridge;
-  if (globalBridge) win.__bridge = globalBridge;
+  const reloads = [];
+  const store = storage || makeStorage();
+  const hooks = { storage: store, reload: () => { reloads.push(Date.now()); } };
   const fakeSetTimeout = (fn) => {
     timeoutCallbacks.push(fn);
     return timeoutCallbacks.length;
@@ -115,9 +148,6 @@ async function boot({ context, invoke, fakeTimers = false, bridge } = {}) {
     intervalCallbacks.set(id, fn);
     return id;
   };
-  const fakeClearInterval = (id) => {
-    intervalCallbacks.delete(id);
-  };
   const sandbox = {
     window: win,
     document,
@@ -126,26 +156,29 @@ async function boot({ context, invoke, fakeTimers = false, bridge } = {}) {
     setTimeout: fakeTimers ? fakeSetTimeout : setTimeout,
     clearTimeout: fakeTimers ? () => {} : clearTimeout,
     setInterval: fakeTimers ? fakeSetInterval : setInterval,
-    clearInterval: fakeTimers ? fakeClearInterval : clearInterval,
+    clearInterval: fakeTimers ? (id) => { intervalCallbacks.delete(id); } : clearInterval,
   };
   vm.createContext(sandbox);
   vm.runInContext(APP_JS, sandbox, { filename: 'app.js' });
   domReady = true;
-  if (dclHandler) dclHandler();
+  const t = transport === undefined ? makeTransport({ context, invoke, ready }) : transport;
+  let pkg = null;
+  try {
+    pkg = loadPackage(t);
+  } catch (e) {
+    pkg = null;
+  }
+  win.__releaseLens.boot(pkg, hooks);
   await flush();
   return {
     el,
+    reloads,
+    storage: store,
     fireTimers: async () => {
-      // One-shot timeouts are consumed; intervals fire once per
-      // round and stay registered until cleared — like real ticks.
       timeoutCallbacks.splice(0).forEach((fn) => fn());
       [...intervalCallbacks.values()].forEach((fn) => fn());
       await flush();
     },
-    setBridge: (b) => {
-      win.__bridge = b;
-    },
-    makeBridge: () => makeGlobalBridge({ context, invoke }),
   };
 }
 
@@ -157,7 +190,7 @@ const EMPTY_STATE = {
 };
 
 test('frontend: no-fixVersion empty state renders guidance (clean-site case)', async () => {
-  const { el } = await boot({
+  const { el } = await bootPage({
     invoke: (name) => {
       assert.equal(name, 'getProjectPageData');
       return Promise.resolve(EMPTY_STATE);
@@ -169,7 +202,7 @@ test('frontend: no-fixVersion empty state renders guidance (clean-site case)', a
 });
 
 test('frontend: resolver error payload renders a readable error', async () => {
-  const { el } = await boot({
+  const { el } = await bootPage({
     invoke: () => Promise.resolve({ projectKey: 'KAN', error: 'Could not list versions: HTTP 403' }),
   });
   assert.match(el.innerHTML, /Could not list versions: HTTP 403/);
@@ -177,15 +210,16 @@ test('frontend: resolver error payload renders a readable error', async () => {
 });
 
 test('frontend: invoke rejection renders "Failed to load", not a spinner', async () => {
-  const { el } = await boot({
+  const { el, reloads } = await bootPage({
     invoke: () => Promise.reject(new Error('resolver exploded')),
   });
   assert.match(el.innerHTML, /Failed to load: resolver exploded/);
   assert.doesNotMatch(el.innerHTML, /Loading ReleaseLens/);
+  assert.equal(reloads.length, 0); // a resolver error is not a bridge failure
 });
 
 test('frontend: invoke that never settles ends in the watchdog error', async () => {
-  const { el, fireTimers } = await boot({
+  const { el, fireTimers } = await bootPage({
     fakeTimers: true,
     invoke: () => new Promise(() => {}),
   });
@@ -195,38 +229,68 @@ test('frontend: invoke that never settles ends in the watchdog error', async () 
   assert.doesNotMatch(el.innerHTML, /Loading ReleaseLens/);
 });
 
-test('frontend: bridge arriving after page load still loads (readiness wait)', async () => {
-  const { el, fireTimers, setBridge, makeBridge } = await boot({
-    fakeTimers: true,
-    bridge: null, // host has not provided window.__bridge yet
-    invoke: (name) => {
-      assert.equal(name, 'getProjectPageData');
-      return Promise.resolve(EMPTY_STATE);
-    },
-  });
-  // Still waiting for the bridge — no error, no premature verdict.
-  assert.match(el.innerHTML, /Loading ReleaseLens/);
-  // The host finishes starting up: the bridge appears, the next poll
-  // tick sees it, and the page loads normally.
-  setBridge(makeBridge());
-  await fireTimers();
-  assert.match(el.innerHTML, /No unreleased fix versions found/);
-  assert.doesNotMatch(el.innerHTML, /Loading ReleaseLens/);
-  assert.doesNotMatch(el.innerHTML, /Forge bridge unavailable/);
-});
-
-test('frontend: bridge that never arrives ends in the honest error', async () => {
-  const { el, fireTimers } = await boot({
-    fakeTimers: true,
-    bridge: null,
+test('frontend: ready-state failure triggers exactly one bounded reload', async () => {
+  const { el, reloads, storage } = await bootPage({
+    ready: 'fail',
     invoke: () => Promise.resolve(EMPTY_STATE),
   });
-  // 20 s of polling at 100 ms ticks, plus slack.
-  for (let i = 0; i < 220; i += 1) {
-    await fireTimers();
-  }
+  assert.equal(reloads.length, 1);
+  assert.match(el.innerHTML, /Connecting to Jira/);
+  assert.ok(storage.getItem('releaseLens.bridgeRetryAt'));
+});
+
+test('frontend: after the retry reload, a healthy bridge renders and clears the mark', async () => {
+  const storage = makeStorage();
+  const first = await bootPage({
+    ready: 'fail',
+    storage,
+    invoke: () => Promise.resolve(EMPTY_STATE),
+  });
+  assert.equal(first.reloads.length, 1);
+  // The reload: a fresh page (fresh vm/DOM), the SAME sessionStorage.
+  const second = await bootPage({
+    storage,
+    invoke: () => Promise.resolve(EMPTY_STATE),
+  });
+  assert.match(second.el.innerHTML, /No unreleased fix versions found/);
+  assert.equal(second.reloads.length, 0);
+  assert.equal(storage.getItem('releaseLens.bridgeRetryAt'), null);
+});
+
+test('frontend: a second ready-state failure renders the honest error, no reload loop', async () => {
+  const storage = makeStorage();
+  const first = await bootPage({
+    ready: 'fail',
+    storage,
+    invoke: () => Promise.resolve(EMPTY_STATE),
+  });
+  assert.equal(first.reloads.length, 1);
+  const second = await bootPage({
+    ready: 'fail',
+    storage,
+    invoke: () => Promise.resolve(EMPTY_STATE),
+  });
+  assert.equal(second.reloads.length, 0);
+  assert.match(second.el.innerHTML, /Failed to load: Failed to establish ready state with product/);
+  assert.doesNotMatch(second.el.innerHTML, /Loading ReleaseLens/);
+});
+
+test('frontend: an expired retry mark (>10 min) earns one fresh reload', async () => {
+  const storage = makeStorage();
+  storage.setItem('releaseLens.bridgeRetryAt', String(Date.now() - 11 * 60 * 1000));
+  const { reloads } = await bootPage({
+    ready: 'fail',
+    storage,
+    invoke: () => Promise.resolve(EMPTY_STATE),
+  });
+  assert.equal(reloads.length, 1);
+});
+
+test('frontend: package that failed to load renders the honest unavailable error', async () => {
+  const { el, reloads } = await bootPage({ transport: null });
   assert.match(el.innerHTML, /Forge bridge unavailable — open this page inside Jira\./);
   assert.doesNotMatch(el.innerHTML, /Loading ReleaseLens/);
+  assert.equal(reloads.length, 0);
 });
 
 test('frontend: full evaluation payload renders score and verdict', async () => {
@@ -256,7 +320,7 @@ test('frontend: full evaluation payload renders score and verdict', async () => 
     gate: { gateBlocked: true, threshold: 80, followUpIssues: [], blockedTransitions: [] },
     gateExecution: null,
   };
-  const { el } = await boot({ invoke: () => Promise.resolve(payload) });
+  const { el } = await bootPage({ invoke: () => Promise.resolve(payload) });
   assert.match(el.innerHTML, /ReleaseLens — KAN/);
   assert.match(el.innerHTML, /NO-GO/);
   assert.match(el.innerHTML, /RELEASE HELD/);
@@ -264,7 +328,7 @@ test('frontend: full evaluation payload renders score and verdict', async () => 
 });
 
 test('frontend: issue panel without fix versions renders its empty state', async () => {
-  const { el } = await boot({
+  const { el } = await bootPage({
     context: { extension: { issue: { key: 'KAN-1' } } },
     invoke: (name) => {
       assert.equal(name, 'getIssuePanelData');
@@ -278,4 +342,72 @@ test('frontend: issue panel without fix versions renders its empty state', async
   assert.match(el.innerHTML, /Fix the login redirect/);
   assert.match(el.innerHTML, /no fix version/);
   assert.doesNotMatch(el.innerHTML, /Loading ReleaseLens/);
+});
+
+/**
+ * Entry-point wiring: entry.js must not touch @forge/bridge until
+ * the transport global exists (the package throws at import time
+ * without it), and must boot the app with null when the transport
+ * never arrives.
+ */
+async function bootEntry() {
+  const win = { sessionStorage: makeStorage(), location: { reload: () => {} } };
+  let dclHandler = null;
+  const intervalCallbacks = new Map();
+  let nextTimerId = 1;
+  const document = {
+    readyState: 'loading',
+    addEventListener: (ev, fn) => {
+      if (ev === 'DOMContentLoaded') dclHandler = fn;
+    },
+  };
+  const booted = [];
+  const fakeApp = { boot: (pkg) => { booted.push(pkg); } };
+  const fakeRequire = (id) => {
+    if (id === './app.js') return fakeApp;
+    if (id === '@forge/bridge') return loadPackage(win.__bridge);
+    throw new Error(`unexpected require: ${id}`);
+  };
+  const sandbox = {
+    window: win,
+    document,
+    console,
+    require: fakeRequire,
+    setInterval: (fn) => {
+      const id = nextTimerId;
+      nextTimerId += 1;
+      intervalCallbacks.set(id, fn);
+      return id;
+    },
+    clearInterval: (id) => { intervalCallbacks.delete(id); },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(ENTRY_JS, sandbox, { filename: 'entry.js' });
+  if (dclHandler) dclHandler();
+  return {
+    booted,
+    setTransport: (t) => { win.__bridge = t; },
+    fireTimers: async () => {
+      [...intervalCallbacks.values()].forEach((fn) => fn());
+      await flush();
+    },
+  };
+}
+
+test('entry: transport arriving late still boots the app with the package', async () => {
+  const { booted, setTransport, fireTimers } = await bootEntry();
+  assert.equal(booted.length, 0); // no transport yet — and no import-time throw
+  setTransport(makeTransport({ invoke: () => Promise.resolve({}) }));
+  await fireTimers();
+  assert.equal(booted.length, 1);
+  assert.ok(booted[0] && typeof booted[0].invoke === 'function');
+});
+
+test('entry: transport that never arrives boots the app with null (honest error path)', async () => {
+  const { booted, fireTimers } = await bootEntry();
+  for (let i = 0; i < 220; i += 1) {
+    await fireTimers();
+  }
+  assert.equal(booted.length, 1);
+  assert.equal(booted[0], null);
 });

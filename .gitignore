@@ -3,3 +3,7 @@ package-lock.json
 .forge/
 *.log
 .DS_Store
+# Built by `npm run build` (esbuild) from src/frontend/entry.js —
+# a build artifact, regenerated before every deploy, never committed.
+src/frontend/app.bundle.js
+src/frontend/app.bundle.js.map

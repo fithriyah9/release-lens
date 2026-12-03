@@ -132,11 +132,15 @@ follow-up created → score recovers → GO) in about ten minutes.
 
 ```bash
 npm install
-npm test          # 51 unit tests: rules, trend, gate, Teamwork Graph parsing + fallback
+npm test          # 64 unit tests: rules, trend, gate, Teamwork Graph parsing + fallback, frontend load path
+npm run build     # bundle the Custom UI (esbuild: entry.js + app.js + @forge/bridge -> src/frontend/app.bundle.js)
 forge lint        # 0 errors, 0 warnings
 forge deploy -e development
 forge install --upgrade -e development -s <your-site>.atlassian.net -p jira
 ```
+
+`npm run build` is required before every deploy: the Forge resource
+serves the built bundle, which is a git-ignored build artifact.
 
 Layout:
 
@@ -148,7 +152,10 @@ Layout:
 - `src/jira.js` — Jira/Confluence REST as the app.
 - `src/evaluate.js` — evaluation pipeline + Forge Storage snapshots.
 - `src/index.js` — resolver, daily scan, workflow validator, actions.
-- `src/frontend/` — Custom UI (plain JS on the Forge bridge, no bundler).
+- `src/frontend/` — Custom UI: `entry.js` + `app.js` (plain JS) bundled
+  with the official `@forge/bridge` package by esbuild into
+  `app.bundle.js`; `index.html` loads `global-bridge.js` (the host
+  transport) and then the bundle.
 - `skills/release-lens-readiness/` — the Rovo skill.
 - `prompts/rovo-agent-prompt.txt` — the Rovo agent prompt.
 

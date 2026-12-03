@@ -1,86 +1,103 @@
 'use strict';
 
 // ReleaseLens Custom UI (project page + issue panel).
-// Plain JS on top of the Forge global bridge (window.__bridge):
-// no bundler, no framework. All data comes from the backend resolver;
-// every number rendered here was computed by the deterministic rule
-// engine in src/rules.js — this file only displays it.
+// Plain JS on top of the official @forge/bridge package: entry.js
+// (bundled with this file by esbuild — see package.json "build")
+// loads the package and hands it to boot() below. All data comes from
+// the backend resolver; every number rendered here was computed by
+// the deterministic rule engine in src/rules.js — this file only
+// displays it.
 
 (function () {
-  // --- Forge bridge access ------------------------------------------
-  // The global bridge (global-bridge.js, loaded by index.html) exposes
-  // ONLY a low-level transport: window.__bridge = { callBridge,
-  // __SEMVER } — proven from the current global-bridge.js bundle
-  // (getGlobalBridge() returns exactly { callBridge, __SEMVER:
-  // "1.16.0" }). The friendly @forge/bridge package APIs are thin
-  // wrappers over that transport: invoke(fn, payload) is
-  // callBridge('invoke', { functionKey, payload }) and
-  // view.getContext() is callBridge('getContext') — verified against
-  // @forge/bridge 7.4.0 source (out/bridge.js reads ONLY
-  // globalThis.__bridge.callBridge; out/invoke/invoke.js and
-  // out/view/getContext.js are the wrappers quoted above).
+  // --- Forge bridge access (round 3) --------------------------------
+  // The UI talks to Jira ONLY through the official @forge/bridge
+  // package (invoke / view.getContext), bundled by esbuild — the
+  // configuration Atlassian documents and ships in its templates.
+  // entry.js requires the package LAZILY, only after the host
+  // transport global (window.__bridge, set by global-bridge.js) is
+  // present, because the package captures __bridge.callBridge at
+  // import time and throws if it is absent (out/invoke/invoke.js,
+  // out/bridge.js in @forge/bridge 7.4.0).
   //
-  // This file originally treated window.__bridge AS the package API
-  // (bridge.invoke(...), bridge.view.getContext()): bridge.invoke is
-  // undefined in every real iframe, so the availability guard fired
-  // "Forge bridge unavailable" inside real Jira pages and the UI never
-  // once reached a resolver (found live 2026-12-04 on a clean-site
-  // production install; the round-1 vm tests missed it because their
-  // mock bridge was shaped like the imagined package API, not the
-  // real global bridge). Two rules follow:
-  //   1. Talk to the bridge ONLY through callBridge.
-  //   2. Look window.__bridge up LAZILY, at call time — the pattern
-  //      @forge/bridge itself uses (getCallBridge() reads
-  //      globalThis.__bridge when a call is made) — never capture it
-  //      at script-evaluation time, and poll briefly for it to appear
-  //      before declaring it unavailable.
-  function rawBridge() {
-    if (typeof window !== 'undefined' && window.__bridge) return window.__bridge;
-    if (typeof globalThis !== 'undefined' && globalThis.__bridge) return globalThis.__bridge;
-    return null;
-  }
-
-  function bridgeReady() {
-    var b = rawBridge();
-    return !!(b && typeof b.callBridge === 'function');
-  }
-
-  // Bounded wait for the host to provide the bridge. Resolves as soon
-  // as callBridge is callable; rejects with the honest "open inside
-  // Jira" error only after the full wait elapsed with no bridge.
-  var BRIDGE_WAIT_MS = 20000;
-  var BRIDGE_POLL_MS = 100;
-  function waitForBridge() {
-    return new Promise(function (resolve, reject) {
-      if (bridgeReady()) {
-        resolve();
-        return;
-      }
-      var waited = 0;
-      var timer = setInterval(function () {
-        if (bridgeReady()) {
-          clearInterval(timer);
-          resolve();
-          return;
-        }
-        waited += BRIDGE_POLL_MS;
-        if (waited >= BRIDGE_WAIT_MS) {
-          clearInterval(timer);
-          reject(new Error('Forge bridge unavailable — open this page inside Jira.'));
-        }
-      }, BRIDGE_POLL_MS);
-    });
-  }
+  // History, so nobody re-walks it: round 1 treated window.__bridge
+  // as the package API (bridge.invoke — a method that does not exist;
+  // the global is only { callBridge, __SEMVER }). Round 2 called the
+  // raw transport (callBridge) directly, which reaches the resolver
+  // fine in a controlled host — but live Jira pages still failed with
+  // "Failed to establish ready state with product". That error is
+  // raised INSIDE global-bridge.js: every callBridge first awaits a
+  // one-shot ready race (host answers the bridge's "__ready" request,
+  // or the race times out after 20 s and the bridge is dead for the
+  // life of the page — later calls reject with the same cached
+  // error). A page reload is the only way to start a fresh race, so
+  // boot() below retries a ready-state failure with ONE bounded
+  // reload (see handleLoadFailure); a second failure renders the
+  // honest error instead of looping.
+  var bridgePkg = null;
+  var hooks = { storage: null, reload: null };
 
   function invoke(functionKey, payload) {
-    return rawBridge().callBridge('invoke', {
-      functionKey: functionKey,
-      payload: payload,
-    });
+    return bridgePkg.invoke(functionKey, payload);
   }
 
   function getContext() {
-    return rawBridge().callBridge('getContext');
+    return bridgePkg.view.getContext();
+  }
+
+  // --- Ready-state reload retry --------------------------------------
+  // sessionStorage marks the retry so a persistent failure cannot
+  // loop forever; the mark expires after 10 minutes so a later,
+  // unrelated visit gets one fresh retry again.
+  var RETRY_KEY = 'releaseLens.bridgeRetryAt';
+  var RETRY_WINDOW_MS = 10 * 60 * 1000;
+
+  function retryMarkAge() {
+    try {
+      if (!hooks.storage) return null;
+      var raw = hooks.storage.getItem(RETRY_KEY);
+      if (!raw) return null;
+      var at = parseInt(raw, 10);
+      return isNaN(at) ? null : Date.now() - at;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function markRetry() {
+    try {
+      if (hooks.storage) hooks.storage.setItem(RETRY_KEY, String(Date.now()));
+    } catch (e) { /* storage is best-effort */ }
+  }
+
+  function clearRetry() {
+    try {
+      if (hooks.storage) hooks.storage.removeItem(RETRY_KEY);
+    } catch (e) { /* storage is best-effort */ }
+  }
+
+  function isReadyStateError(err) {
+    return !!err && typeof err.message === 'string' &&
+      err.message.indexOf('Failed to establish ready state') !== -1;
+  }
+
+  // Central load-failure path. A ready-state failure with no fresh
+  // retry mark reloads the page once (a fresh bridge race); anything
+  // else — or a second ready-state failure — renders the honest
+  // error. Returns true when a reload was triggered.
+  function handleLoadFailure(err) {
+    if (isReadyStateError(err)) {
+      var age = retryMarkAge();
+      if (age === null || age > RETRY_WINDOW_MS) {
+        markRetry();
+        setHtml('<h1>ReleaseLens</h1><p class="muted">Connecting to Jira…</p>');
+        if (hooks.reload) {
+          hooks.reload();
+          return true;
+        }
+      }
+    }
+    showError('Failed to load: ' + errText(err));
+    return false;
   }
 
   // The root element MUST be looked up lazily, at render time. This
@@ -339,6 +356,7 @@
     var payload = versionName ? { versionName: versionName } : {};
     withTimeout(invoke('getProjectPageData', payload), 'The ReleaseLens evaluation')
       .then(function (data) {
+        clearRetry();
         try {
           renderProjectPage(data);
         } catch (err) {
@@ -346,13 +364,14 @@
         }
       })
       .catch(function (err) {
-        showError('Failed to load: ' + errText(err));
+        handleLoadFailure(err);
       });
   }
 
   function loadIssuePanel() {
     withTimeout(invoke('getIssuePanelData', {}), 'The ReleaseLens issue panel')
       .then(function (data) {
+        clearRetry();
         try {
           renderIssuePanel(data);
         } catch (err) {
@@ -360,21 +379,19 @@
         }
       })
       .catch(function (err) {
-        showError('Failed to load: ' + errText(err));
+        handleLoadFailure(err);
       });
   }
 
   function main() {
-    // Render only starts once the bridge is really callable; the
-    // 60-second invoke watchdog in withTimeout runs after this wait.
     // A context failure is not fatal (the old behaviour fell back to
-    // the project page); a bridge that never arrives is the one
-    // honest "unavailable" state.
-    waitForBridge()
-      .then(function () {
-        return getContext().catch(function () {
-          return null;
-        });
+    // the project page) — EXCEPT a ready-state failure, which means
+    // the bridge itself is dead and the invoke would fail the same
+    // way; that goes through the reload-retry path instead.
+    getContext()
+      .catch(function (err) {
+        if (isReadyStateError(err)) throw err;
+        return null;
       })
       .then(function (ctx) {
         var ext = (ctx && ctx.extension) || {};
@@ -385,13 +402,25 @@
         }
       })
       .catch(function (err) {
-        showError(errText(err));
+        handleLoadFailure(err);
       });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', main);
-  } else {
+  // Entry point, called by entry.js with the loaded @forge/bridge
+  // package (or null when the package/transport could not be loaded
+  // at all — the one honest "unavailable" state) and host hooks
+  // ({ storage, reload }) used by the ready-state retry.
+  function boot(pkg, hostHooks) {
+    hooks = hostHooks || { storage: null, reload: null };
+    if (!pkg) {
+      showError('Forge bridge unavailable — open this page inside Jira.');
+      return;
+    }
+    bridgePkg = pkg;
     main();
   }
+
+  var api = { boot: boot };
+  if (typeof window !== 'undefined') window.__releaseLens = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();
