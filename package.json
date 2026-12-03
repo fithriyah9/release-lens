@@ -1,9 +1,10 @@
 {
   "dependencies": {
     "@forge/api": "^8.4.0",
+    "@forge/kvs": "^2.1.3",
     "@forge/resolver": "^1.8.0"
   },
-  "description": "ReleaseLens \u2014 deterministic release-readiness gate for Jira with score trend and an acting gate (follow-up issues + workflow validator). Codegeist 2026 entry.",
+  "description": "ReleaseLens — deterministic release-readiness gate for Jira with score trend and an acting gate (follow-up issues + workflow validator). Codegeist 2026 entry.",
   "engines": {
     "node": ">=20"
   },

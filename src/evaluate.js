@@ -9,7 +9,7 @@
  * Jira (follow-up issues, hold comments, gate flags).
  */
 
-const { storage } = require('@forge/api');
+const storage = require('./storage');
 const {
   evaluateRelease,
   computeScoreTrend,

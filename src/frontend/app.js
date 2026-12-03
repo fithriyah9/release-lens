@@ -8,7 +8,44 @@
 
 (function () {
   var bridge = window.__bridge;
-  var root = document.getElementById('app');
+
+  // The root element MUST be looked up lazily, at render time. This
+  // script is a classic script in <head>, so it executes BEFORE the
+  // parser reaches <main id="app"> in <body>: a getElementById captured
+  // at script-evaluation time is null forever, and every render through
+  // that null threw inside a promise callback — leaving the static
+  // "Loading ReleaseLens…" text on screen forever (root cause of the
+  // clean-site hang found 2026-12-04; the backend resolver was healthy,
+  // only the render path was dead). Never cache the element.
+  function rootEl() {
+    return document.getElementById('app');
+  }
+
+  function setHtml(html) {
+    var el = rootEl() || document.body;
+    if (el) el.innerHTML = html;
+  }
+
+  function showError(message) {
+    setHtml('<h1>ReleaseLens</h1><p class="error">' + esc(message) + '</p>');
+  }
+
+  // A resolver call that never settles must still end in a readable
+  // state, not an eternal spinner.
+  var LOAD_TIMEOUT_MS = 60000;
+  function withTimeout(promise, label) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error(label + ' did not answer within ' +
+          Math.round(LOAD_TIMEOUT_MS / 1000) +
+          ' seconds. Reload the page to try again.'));
+      }, LOAD_TIMEOUT_MS);
+      promise.then(
+        function (v) { clearTimeout(timer); resolve(v); },
+        function (e) { clearTimeout(timer); reject(e); }
+      );
+    });
+  }
 
   function esc(value) {
     return String(value == null ? '' : value)
@@ -83,12 +120,16 @@
   }
 
   function renderProjectPage(data) {
+    if (!data) {
+      showError('The ReleaseLens backend returned no data.');
+      return;
+    }
     if (data.error) {
-      root.innerHTML = '<h1>ReleaseLens</h1><p class="error">' + esc(data.error) + '</p>';
+      setHtml('<h1>ReleaseLens</h1><p class="error">' + esc(data.error) + '</p>');
       return;
     }
     if (!data.versionName) {
-      root.innerHTML = '<h1>ReleaseLens</h1><p>' + esc(data.message || 'Nothing to show yet.') + '</p>';
+      setHtml('<h1>ReleaseLens</h1><p>' + esc(data.message || 'Nothing to show yet.') + '</p>');
       return;
     }
     var html = '';
@@ -178,23 +219,27 @@
       });
       html += '</tbody></table>';
     }
-    root.innerHTML = html;
+    setHtml(html);
 
     var select = document.getElementById('version-select');
     if (select) {
       select.addEventListener('change', function () {
-        root.innerHTML = '<p class="muted">Evaluating ' + esc(select.value) + '…</p>';
+        setHtml('<p class="muted">Evaluating ' + esc(select.value) + '…</p>');
         loadProjectPage(select.value);
       });
     }
   }
 
   function renderIssuePanel(data) {
+    if (!data || !data.issue) {
+      showError('The ReleaseLens backend returned no issue data.');
+      return;
+    }
     var html = '<h1>ReleaseLens</h1>';
     html += '<p><strong>' + esc(data.issueKey) + '</strong> — ' + esc(data.issue.summary) + '</p>';
     if (!data.versions || data.versions.length === 0) {
       html += '<p class="muted">This issue has no fix version, so it does not contribute to any release gate.</p>';
-      root.innerHTML = html;
+      setHtml(html);
       return;
     }
     data.versions.forEach(function (v) {
@@ -209,27 +254,51 @@
       }
       html += '</div>';
     });
-    root.innerHTML = html;
+    setHtml(html);
+  }
+
+  function errText(err) {
+    return err && err.message ? err.message : String(err);
   }
 
   function loadProjectPage(versionName) {
     var payload = versionName ? { versionName: versionName } : {};
-    bridge.invoke('getProjectPageData', payload).then(renderProjectPage).catch(function (err) {
-      root.innerHTML = '<h1>ReleaseLens</h1><p class="error">Failed to load: ' + esc(err && err.message ? err.message : err) + '</p>';
-    });
+    withTimeout(bridge.invoke('getProjectPageData', payload), 'The ReleaseLens evaluation')
+      .then(function (data) {
+        try {
+          renderProjectPage(data);
+        } catch (err) {
+          showError('Failed to render: ' + errText(err));
+        }
+      })
+      .catch(function (err) {
+        showError('Failed to load: ' + errText(err));
+      });
+  }
+
+  function loadIssuePanel() {
+    withTimeout(bridge.invoke('getIssuePanelData', {}), 'The ReleaseLens issue panel')
+      .then(function (data) {
+        try {
+          renderIssuePanel(data);
+        } catch (err) {
+          showError('Failed to render: ' + errText(err));
+        }
+      })
+      .catch(function (err) {
+        showError('Failed to load: ' + errText(err));
+      });
   }
 
   function main() {
     if (!bridge || !bridge.invoke) {
-      root.innerHTML = '<h1>ReleaseLens</h1><p class="error">Forge bridge unavailable — open this page inside Jira.</p>';
+      showError('Forge bridge unavailable — open this page inside Jira.');
       return;
     }
     bridge.view.getContext().then(function (ctx) {
       var ext = (ctx && ctx.extension) || {};
       if (ext.issue && ext.issue.key) {
-        bridge.invoke('getIssuePanelData', {}).then(renderIssuePanel).catch(function (err) {
-          root.innerHTML = '<h1>ReleaseLens</h1><p class="error">Failed to load: ' + esc(err && err.message ? err.message : err) + '</p>';
-        });
+        loadIssuePanel();
       } else {
         loadProjectPage(null);
       }

@@ -40,11 +40,6 @@ modules:
     - key: release-lens-daily-scan
       function: daily-scan
       interval: day
-  webtrigger:
-    # TEMPORARY (2026-12-04): demo-seed trigger for project KAN, removed
-    # again in the same session after seeding — NOT part of the shipped app.
-    - key: release-lens-seed-trigger
-      function: seed
   jira:workflowValidator:
     # Enforcement end of the acting gate (Fase 2): an admin attaches this
     # validator to a workflow transition; the transition is then refused
@@ -183,8 +178,6 @@ modules:
       handler: index.followupAction
     - key: release-gate-validator
       handler: index.releaseGateValidator
-    - key: seed
-      handler: seed.handle
 resources:
   - key: main
     path: src/frontend
@@ -211,9 +204,6 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
-    # TEMPORARY (2026-12-04): lets the one-off seed trigger create the
-    # demo fixVersion; removed again in the same session after seeding.
-    - manage:jira-project
     - read:confluence-content.all
     - search:confluence # required by GET /wiki/rest/api/content/search (forge lint)
     # Teamwork Graph — granular per-object read scopes (bonus TWG):

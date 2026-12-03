@@ -43,9 +43,17 @@ async function fetchVersionIssues(projectKey, versionName, maxTotal = 300) {
   const all = [];
   let nextPageToken = null;
   for (let page = 0; page < 10 && all.length < maxTotal; page += 1) {
-    let path = `/rest/api/3/search/jql?jql=${jql}&fields=${fields}&maxResults=100`;
-    if (nextPageToken) path += `&nextPageToken=${nextPageToken}`;
-    const res = await asApp().requestJira(route`${path}`);
+    // NOTE: the path must stay a static `route` template — assembling it
+    // into a string first and passing route`${path}` is rejected by the
+    // product fetch API ("Disallowing path manipulation attempt"),
+    // because the whole path then arrives as one interpolated value.
+    const res = nextPageToken
+      ? await asApp().requestJira(
+          route`/rest/api/3/search/jql?jql=${jql}&fields=${fields}&maxResults=100&nextPageToken=${nextPageToken}`,
+        )
+      : await asApp().requestJira(
+          route`/rest/api/3/search/jql?jql=${jql}&fields=${fields}&maxResults=100`,
+        );
     const data = await expectJson(res, 'Jira issue search');
     all.push(...(data.issues || []));
     if (data.isLast || !data.nextPageToken) break;
@@ -118,7 +126,11 @@ async function createIssue(projectKey, summary, paragraphs, labels = []) {
 async function createFollowUpIssue(projectKey, item, versionName, plan) {
   const paragraphs = [
     `Created automatically by the ReleaseLens acting gate for fix version ${versionName} in project ${projectKey}.`,
-    ...item.messages,
+    // planGateActions carries the violation detail in the follow-up's
+    // summary; `messages` is only present on hand-built items — guard
+    // the spread (found live 2026-12-04: every gate follow-up failed
+    // with "item.messages is not iterable" before this guard).
+    ...(item.messages || []),
     `Rules failed: ${(item.rules || []).join(', ') || 'release gate'}.`,
   ];
   if (item.sourceIssueKey) {

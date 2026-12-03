@@ -16,7 +16,7 @@ const ResolverModule = require('@forge/resolver');
 // (its named exports are makeResolver + default); the class itself was
 // the module export in older 1.x builds. Accept either shape.
 const Resolver = ResolverModule.default || ResolverModule;
-const { storage } = require('@forge/api');
+const storage = require('./storage');
 const {
   evaluateRelease,
   computeScoreTrend,
