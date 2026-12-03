@@ -1,0 +1,17 @@
+{
+  "dependencies": {
+    "@forge/api": "^8.4.0",
+    "@forge/resolver": "^1.8.0"
+  },
+  "description": "ReleaseLens \u2014 deterministic release-readiness gate for Jira with score trend and an acting gate (follow-up issues + workflow validator). Codegeist 2026 entry.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "release-lens",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "type": "commonjs",
+  "version": "0.3.0"
+}

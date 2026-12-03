@@ -1,0 +1,226 @@
+# ReleaseLens — Forge manifest
+# Status: app teregistrasi (app.id asli dari `forge register`, JANGAN diubah);
+# deploy pertama + install Jira BERHASIL 2026-12-03; Fase 2 (handler nyata,
+# storage, acting gate, workflow validator, app.rovo) ditambahkan 2026-12-03.
+#
+# Upgrade 2026-12-03 (dari riset lapangan GitHub — lihat
+# ../../hidden_files/field-research-github-2026-12-03.md):
+# - HEADLINE BARU: tren skor kesiapan per fixVersion + gerbang yang BERTINDAK
+#   (follow-up issue otomatis + blokir transisi rilis). Framing lama
+#   "release gate deterministik" sudah dipakai >=7 repo kompetitor 2026.
+# - Modul rovo:skill + rovo:mcp ditambahkan di atas action yang SAMA
+#   (incar bonus Best Agents + Best MCP App + Teamwork Graph), mengikuti
+#   pola resmi Atlassian:
+#   - developer.atlassian.com/platform/forge/example-apps-rovo
+#   - manifest-reference/modules/rovo-skill (source.dir + SKILL.md +
+#     dependencies.tools; agent menautkan skill via properti `skills`)
+#   - manifest-reference/modules/rovo-action (modul action bernama `action`;
+#     rovo:mcp mengekspos action keys yang sama lewat `tools`)
+# - Scope Teamwork Graph granular per-objek (read:graph:* per tipe objek;
+#   scope lebar read:graph:jira sedang dipensiunkan Atlassian).
+# - Metadata `app.rovo` (wajib untuk app rovo:skill/rovo:mcp mulai
+#   5 Jan 2027, CHANGE-3601) SUDAH diterapkan di bawah (tag rlens).
+modules:
+  jira:projectPage:
+    - key: release-lens-project-page
+      resource: main
+      resolver:
+        function: resolver
+      title: ReleaseLens — Release Readiness
+      layout: basic
+  jira:issuePanel:
+    - key: release-lens-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      title: ReleaseLens
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      label: Release impact
+  scheduledTrigger:
+    - key: release-lens-daily-scan
+      function: daily-scan
+      interval: day
+  webtrigger:
+    # TEMPORARY (2026-12-04): demo-seed trigger for project KAN, removed
+    # again in the same session after seeding — NOT part of the shipped app.
+    - key: release-lens-seed-trigger
+      function: seed
+  jira:workflowValidator:
+    # Enforcement end of the acting gate (Fase 2): an admin attaches this
+    # validator to a workflow transition; the transition is then refused
+    # while the stored ReleaseLens gate for the issue's fix version is
+    # blocked. The function fails OPEN (any error => transition allowed)
+    # so the gate can never wedge a workflow. Exactly one of
+    # function/expression is allowed — we use the function so the live
+    # stored gate verdict decides, not a static expression.
+    - key: release-lens-gate-validator
+      name: ReleaseLens release gate
+      description: >-
+        Blocks the transition while ReleaseLens holds the release gate for
+        one of the issue's fix versions (NO-GO verdict or score below the
+        gate threshold in the latest stored evaluation).
+      function: release-gate-validator
+      projectTypes: ['company-managed', 'team-managed']
+  rovo:agent:
+    - key: release-lens-agent
+      name: ReleaseLens Agent
+      description: >-
+        Tracks a Jira fix version's readiness score trend and acts when the
+        gate fails: creates follow-up issues for blockers and holds the
+        release transition until the score recovers. Verdicts come from
+        deterministic rules over real Jira and Confluence evidence.
+      prompt: resource:agent-prompt;rovo-agent-prompt.txt
+      actions:
+        - get-release-readiness
+        - get-readiness-trend
+        - get-gate-status
+        - create-blocker-follow-up
+      skills:
+        - release-lens-readiness
+  rovo:skill:
+    - key: release-lens-readiness
+      source:
+        dir: skills/release-lens-readiness
+      dependencies:
+        tools:
+          - get-release-readiness
+          - get-readiness-trend
+          - get-gate-status
+          - create-blocker-follow-up
+  rovo:mcp:
+    - key: release-lens-mcp
+      name: ReleaseLens MCP
+      tools:
+        - get-release-readiness
+        - get-readiness-trend
+        - get-gate-status
+        - create-blocker-follow-up
+  action:
+    - key: get-release-readiness
+      name: getReleaseReadiness
+      description: >-
+        Returns the deterministic readiness score, verdict, blocker list and
+        score trend over time for a fix version.
+      function: readiness-action
+      actionVerb: GET
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key that owns the fix version, for example REL.
+        versionName:
+          title: Fix version name
+          type: string
+          required: true
+          description: The fix version name to evaluate, for example 2.4.0.
+    - key: create-blocker-follow-up
+      name: createBlockerFollowUp
+      description: Creates a Jira follow-up issue for a release blocker.
+      function: followup-action
+      actionVerb: CREATE
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key where the follow-up issue is created, for example REL.
+        summary:
+          title: Summary
+          type: string
+          required: true
+          description: Summary of the follow-up issue, naming the blocker to fix before release.
+    - key: get-gate-status
+      name: getGateStatus
+      description: >-
+        Reports the acting gate's stored decision for a fix version: whether
+        the release transition is held, the gate threshold, the held
+        transitions and how many follow-up issues the gate planned.
+      function: gate-status-action
+      actionVerb: GET
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key that owns the fix version, for example REL.
+        versionName:
+          title: Fix version name
+          type: string
+          required: true
+          description: The fix version name to report the gate status for, for example 2.4.0.
+    - key: get-readiness-trend
+      name: getReadinessTrend
+      description: >-
+        Returns the stored readiness score trend for a fix version over
+        time: current and previous scores, delta, direction and fitted
+        slope per day. Read-only — runs no new evaluation.
+      function: trend-action
+      actionVerb: GET
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key that owns the fix version, for example REL.
+        versionName:
+          title: Fix version name
+          type: string
+          required: true
+          description: The fix version name to report the trend for, for example 2.4.0.
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: daily-scan
+      handler: index.dailyScan
+    - key: readiness-action
+      handler: index.readinessAction
+    - key: trend-action
+      handler: index.trendAction
+    - key: gate-status-action
+      handler: index.gateStatusAction
+    - key: followup-action
+      handler: index.followupAction
+    - key: release-gate-validator
+      handler: index.releaseGateValidator
+    - key: seed
+      handler: seed.handle
+resources:
+  - key: main
+    path: src/frontend
+  - key: agent-prompt
+    path: prompts
+app:
+  runtime:
+    name: nodejs24.x
+  # app.rovo — WAJIB untuk app rovo:skill/rovo:mcp mulai 5 Jan 2027
+  # (Atlassian changelog CHANGE-3601, 27 Nov 2026): tag <= 8 char,
+  # description <= 100 char, keywords gabungan <= 50 char. Skill name
+  # "release-lens-readiness" (22 char) sudah di bawah batas 55 char.
+  rovo:
+    tag: rlens
+    description: Release readiness scores, trends and an acting gate for Jira fix versions.
+    keywords:
+      - release
+      - readiness
+      - gate
+      - trend
+      - graph
+  id: ari:cloud:ecosystem::app/8cf49edf-96de-46a4-99ee-fc32b0b63bc9
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    # TEMPORARY (2026-12-04): lets the one-off seed trigger create the
+    # demo fixVersion; removed again in the same session after seeding.
+    - manage:jira-project
+    - read:confluence-content.all
+    - search:confluence # required by GET /wiki/rest/api/content/search (forge lint)
+    # Teamwork Graph — granular per-object read scopes (bonus TWG):
+    # issue links/dependencies in Jira, checklist pages in Confluence,
+    # and the people/teams attached to that work.
+    - read:graph:issue:jira
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - storage:app

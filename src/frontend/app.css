@@ -1,0 +1,88 @@
+:root {
+  --go: #1f8455;
+  --warn: #b65c02;
+  --nogo: #c9372c;
+  --ink: #172b4d;
+  --muted: #5e6c84;
+  --line: #dfe1e6;
+  --bg-soft: #f4f5f7;
+}
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  margin: 0;
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 20px 0 8px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.error { color: var(--nogo); }
+select {
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  margin-left: 8px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.score {
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1;
+}
+.score small { font-size: 16px; color: var(--muted); font-weight: 400; }
+.badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-weight: 700;
+  color: #fff;
+  font-size: 13px;
+}
+.badge.go { background: var(--go); }
+.badge.warn { background: var(--warn); }
+.badge.nogo { background: var(--nogo); }
+.chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+}
+.chip.fail { background: var(--nogo); }
+.chip.warn { background: var(--warn); }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-top: 4px;
+}
+th, td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.card {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin-top: 12px;
+}
+.card.blocked { border-color: var(--nogo); }
+.card.open { border-color: var(--go); }
+svg text { font-size: 11px; fill: var(--muted); }
+ul { margin: 6px 0; padding-left: 18px; }
+code { background: var(--bg-soft); padding: 0 4px; border-radius: 3px; }
