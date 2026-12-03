@@ -14,10 +14,10 @@
   // package (invoke / view.getContext), bundled by esbuild — the
   // configuration Atlassian documents and ships in its templates.
   // entry.js requires the package LAZILY, only after the host
-  // transport global (window.__bridge, set by global-bridge.js) is
-  // present, because the package captures __bridge.callBridge at
-  // import time and throws if it is absent (out/invoke/invoke.js,
-  // out/bridge.js in @forge/bridge 7.4.0).
+  // transport global (window.__bridge, provided by the platform's
+  // serving layer) is present, because the package captures
+  // __bridge.callBridge at import time and throws if it is absent
+  // (out/invoke/invoke.js, out/bridge.js in @forge/bridge 7.4.0).
   //
   // History, so nobody re-walks it: round 1 treated window.__bridge
   // as the package API (bridge.invoke — a method that does not exist;
@@ -25,7 +25,7 @@
   // raw transport (callBridge) directly, which reaches the resolver
   // fine in a controlled host — but live Jira pages still failed with
   // "Failed to establish ready state with product". That error is
-  // raised INSIDE global-bridge.js: every callBridge first awaits a
+  // raised INSIDE the bridge transport: every callBridge first awaits a
   // one-shot ready race (host answers the bridge's "__ready" request,
   // or the race times out after 20 s and the bridge is dead for the
   // life of the page — later calls reject with the same cached
@@ -33,6 +33,15 @@
   // boot() below retries a ready-state failure with ONE bounded
   // reload (see handleLoadFailure); a second failure renders the
   // honest error instead of looping.
+  //
+  // Round 5: index.html used to load a MANUAL copy of
+  // global-bridge.js before the bundle — a deviation the official
+  // templates do NOT have (the platform's serving layer provides
+  // window.__bridge itself). The round-4 bisection (live ctx decode
+  // + structural diff vs the official template) named that tag
+  // suspect #1: two GlobalBridge bootstraps racing one ready
+  // handshake. The tag is removed; transport is now purely the
+  // platform's, as in the templates.
   var bridgePkg = null;
   var hooks = { storage: null, reload: null };
 

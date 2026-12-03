@@ -23,17 +23,24 @@
  *    esbuild via entry.js), never the raw global.
  *
  * 3. (round 3) "Failed to establish ready state with product" is
- *    raised inside global-bridge.js: every callBridge awaits a
+ *    raised inside the bridge transport: every callBridge awaits a
  *    ONE-SHOT ready race (the host answering the bridge's "__ready"
  *    request). If the race times out (20 s), the bridge is dead for
  *    the life of the page and every later call rejects with the
  *    same cached error — a page reload is the only fresh race.
- *    Proven against the real global-bridge.js in a real browser
+ *    Proven against the real bridge transport in a real browser
  *    with a post-robot host: a silent host reproduces the live
  *    error verbatim at 20.1 s, and an answering host renders this
  *    UI end-to-end. boot() therefore retries a ready-state failure
  *    with ONE bounded reload (sessionStorage mark, 10-minute
  *    window); a second failure renders the honest error.
+ *
+ * 4. (round 5) index.html no longer loads a manual global-bridge.js
+ *    script: the official templates load none — the platform's
+ *    serving layer provides window.__bridge. The round-4 bisection
+ *    named our manual tag suspect #1 (two GlobalBridge bootstraps
+ *    racing the ready handshake); removing it leaves transport
+ *    purely to the platform, as in the templates.
  *
  * The fakes below model the bridge's REAL initialization:
  * loadPackage() mirrors @forge/bridge — it captures the transport's
