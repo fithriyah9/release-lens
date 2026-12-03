@@ -7,7 +7,81 @@
 // engine in src/rules.js — this file only displays it.
 
 (function () {
-  var bridge = window.__bridge;
+  // --- Forge bridge access ------------------------------------------
+  // The global bridge (global-bridge.js, loaded by index.html) exposes
+  // ONLY a low-level transport: window.__bridge = { callBridge,
+  // __SEMVER } — proven from the current global-bridge.js bundle
+  // (getGlobalBridge() returns exactly { callBridge, __SEMVER:
+  // "1.16.0" }). The friendly @forge/bridge package APIs are thin
+  // wrappers over that transport: invoke(fn, payload) is
+  // callBridge('invoke', { functionKey, payload }) and
+  // view.getContext() is callBridge('getContext') — verified against
+  // @forge/bridge 7.4.0 source (out/bridge.js reads ONLY
+  // globalThis.__bridge.callBridge; out/invoke/invoke.js and
+  // out/view/getContext.js are the wrappers quoted above).
+  //
+  // This file originally treated window.__bridge AS the package API
+  // (bridge.invoke(...), bridge.view.getContext()): bridge.invoke is
+  // undefined in every real iframe, so the availability guard fired
+  // "Forge bridge unavailable" inside real Jira pages and the UI never
+  // once reached a resolver (found live 2026-12-04 on a clean-site
+  // production install; the round-1 vm tests missed it because their
+  // mock bridge was shaped like the imagined package API, not the
+  // real global bridge). Two rules follow:
+  //   1. Talk to the bridge ONLY through callBridge.
+  //   2. Look window.__bridge up LAZILY, at call time — the pattern
+  //      @forge/bridge itself uses (getCallBridge() reads
+  //      globalThis.__bridge when a call is made) — never capture it
+  //      at script-evaluation time, and poll briefly for it to appear
+  //      before declaring it unavailable.
+  function rawBridge() {
+    if (typeof window !== 'undefined' && window.__bridge) return window.__bridge;
+    if (typeof globalThis !== 'undefined' && globalThis.__bridge) return globalThis.__bridge;
+    return null;
+  }
+
+  function bridgeReady() {
+    var b = rawBridge();
+    return !!(b && typeof b.callBridge === 'function');
+  }
+
+  // Bounded wait for the host to provide the bridge. Resolves as soon
+  // as callBridge is callable; rejects with the honest "open inside
+  // Jira" error only after the full wait elapsed with no bridge.
+  var BRIDGE_WAIT_MS = 20000;
+  var BRIDGE_POLL_MS = 100;
+  function waitForBridge() {
+    return new Promise(function (resolve, reject) {
+      if (bridgeReady()) {
+        resolve();
+        return;
+      }
+      var waited = 0;
+      var timer = setInterval(function () {
+        if (bridgeReady()) {
+          clearInterval(timer);
+          resolve();
+          return;
+        }
+        waited += BRIDGE_POLL_MS;
+        if (waited >= BRIDGE_WAIT_MS) {
+          clearInterval(timer);
+          reject(new Error('Forge bridge unavailable — open this page inside Jira.'));
+        }
+      }, BRIDGE_POLL_MS);
+    });
+  }
+
+  function invoke(functionKey, payload) {
+    return rawBridge().callBridge('invoke', {
+      functionKey: functionKey,
+      payload: payload,
+    });
+  }
+
+  function getContext() {
+    return rawBridge().callBridge('getContext');
+  }
 
   // The root element MUST be looked up lazily, at render time. This
   // script is a classic script in <head>, so it executes BEFORE the
@@ -263,7 +337,7 @@
 
   function loadProjectPage(versionName) {
     var payload = versionName ? { versionName: versionName } : {};
-    withTimeout(bridge.invoke('getProjectPageData', payload), 'The ReleaseLens evaluation')
+    withTimeout(invoke('getProjectPageData', payload), 'The ReleaseLens evaluation')
       .then(function (data) {
         try {
           renderProjectPage(data);
@@ -277,7 +351,7 @@
   }
 
   function loadIssuePanel() {
-    withTimeout(bridge.invoke('getIssuePanelData', {}), 'The ReleaseLens issue panel')
+    withTimeout(invoke('getIssuePanelData', {}), 'The ReleaseLens issue panel')
       .then(function (data) {
         try {
           renderIssuePanel(data);
@@ -291,20 +365,28 @@
   }
 
   function main() {
-    if (!bridge || !bridge.invoke) {
-      showError('Forge bridge unavailable — open this page inside Jira.');
-      return;
-    }
-    bridge.view.getContext().then(function (ctx) {
-      var ext = (ctx && ctx.extension) || {};
-      if (ext.issue && ext.issue.key) {
-        loadIssuePanel();
-      } else {
-        loadProjectPage(null);
-      }
-    }).catch(function () {
-      loadProjectPage(null);
-    });
+    // Render only starts once the bridge is really callable; the
+    // 60-second invoke watchdog in withTimeout runs after this wait.
+    // A context failure is not fatal (the old behaviour fell back to
+    // the project page); a bridge that never arrives is the one
+    // honest "unavailable" state.
+    waitForBridge()
+      .then(function () {
+        return getContext().catch(function () {
+          return null;
+        });
+      })
+      .then(function (ctx) {
+        var ext = (ctx && ctx.extension) || {};
+        if (ext.issue && ext.issue.key) {
+          loadIssuePanel();
+        } else {
+          loadProjectPage(null);
+        }
+      })
+      .catch(function (err) {
+        showError(errText(err));
+      });
   }
 
   if (document.readyState === 'loading') {
