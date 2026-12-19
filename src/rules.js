@@ -305,8 +305,23 @@ function normalizeIssue(raw) {
 const HISTORY_LIMIT = 90; // snapshots kept per project+version
 const INDEX_KEY = 'releases:index'; // [{ projectKey, versionName }] scanned daily
 
+// Forge KVS keys must match /^(?!\s+$)[a-zA-Z0-9:._\s-#]+$/ — '%' is
+// NOT allowed, so encodeURIComponent broke every version name with a
+// space (live 2026-12-20: fix version "Billing v2.0" produced
+// "history:SAM1:Billing%20v2.0" and the panel died with "Field 'key'
+// must match pattern ..."). Escape each UTF-8 byte outside the safe
+// set as #XX instead: '#' is in the allowed set, the encoding stays
+// injective ("a b" != "a#20b" != "a:b"), and plain names like "1.0"
+// keep their existing keys.
 function encodeKeyPart(value) {
-  return encodeURIComponent(String(value));
+  let out = '';
+  for (const byte of Buffer.from(String(value), 'utf8')) {
+    const ch = String.fromCharCode(byte);
+    out += /[A-Za-z0-9._-]/.test(ch)
+      ? ch
+      : `#${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
 }
 function historyKey(projectKey, versionName) {
   return `history:${encodeKeyPart(projectKey)}:${encodeKeyPart(versionName)}`;

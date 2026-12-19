@@ -10,6 +10,7 @@ const {
   followUpDedupeKey,
   historyKey,
   latestKey,
+  followupsKey,
   INDEX_KEY,
 } = require('../src/rules');
 
@@ -230,10 +231,38 @@ test('transition gate: any blocked version among several blocks', () => {
 // --- Fase 2: storage keys + follow-up dedupe (pure) ---
 
 test('storage keys: parts are encoded, prefixes are distinct', () => {
-  assert.equal(historyKey('KAN', '1.0 beta'), 'history:KAN:1.0%20beta');
+  assert.equal(historyKey('KAN', '1.0 beta'), 'history:KAN:1.0#20beta');
   assert.equal(latestKey('KAN', '1.0'), 'latest:KAN:1.0');
   assert.notEqual(historyKey('KAN', '1.0'), latestKey('KAN', '1.0'));
   assert.equal(INDEX_KEY, 'releases:index');
+});
+
+// Regression (live 2026-12-20): fix version "Billing v2.0" killed the
+// panel — encodeURIComponent emitted %20 and Forge KVS rejected the
+// key ("Field 'key' must match pattern ..."). Every key builder must
+// satisfy the documented KVS pattern for arbitrary version names.
+test('storage keys: match Forge KVS key pattern for any version name', () => {
+  const KVS_KEY = /^(?!\s+$)[a-zA-Z0-9:._\s-#]+$/;
+  const names = [
+    'Billing v2.0',
+    '1.0 beta',
+    'release/2026 (final)',
+    'v2: hotfix #3',
+    '100% done!',
+    'ünïcödé ✨',
+    'a:b',
+    'a#3Ab',
+  ];
+  for (const name of names) {
+    for (const key of [historyKey('SAM1', name), latestKey('SAM1', name), followupsKey('SAM1', name)]) {
+      assert.match(key, KVS_KEY, key);
+      assert.ok(key.length <= 500, key);
+    }
+  }
+  assert.equal(historyKey('SAM1', 'Billing v2.0'), 'history:SAM1:Billing#20v2.0');
+  // Injective: escaping must not merge distinct version names.
+  assert.notEqual(historyKey('SAM1', 'a b'), historyKey('SAM1', 'a#20b'));
+  assert.notEqual(historyKey('SAM1', 'a:b'), historyKey('SAM1', 'a#3Ab'));
 });
 
 test('followUpDedupeKey: stable per issue+rules, differs when rules differ', () => {
