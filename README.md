@@ -9,7 +9,6 @@ blockers and holds the release transition until the score recovers.
 Built for **Codegeist 2026** (Atlassian × Devpost), Software Teams
 category. Runs entirely on Atlassian infrastructure (Forge, nodejs24.x).
 
-![ReleaseLens project page](docs/screenshots/project-page.png)
 <!-- Screenshot placeholder: docs/screenshots/project-page.png — the
      ReleaseLens project page showing score, trend chart and gate state.
      Capture from a live install before the Devpost submission. -->
@@ -115,11 +114,9 @@ first:
 `app.rovo` metadata (tag `rlens`) is applied, ahead of Atlassian's
 5 Jan 2027 requirement for `rovo:skill` / `rovo:mcp` apps.
 
-![Trend chart](docs/screenshots/trend-chart.png)
 <!-- Screenshot placeholder: docs/screenshots/trend-chart.png -->
 ![Issue panel](docs/screenshots/issue-panel.png)
-<!-- Screenshot placeholder: docs/screenshots/issue-panel.png -->
-![Rovo agent answering a readiness question](docs/screenshots/rovo-agent.png)
+<!-- Real capture 2026-12-06 (issue KAN-4). -->
 <!-- Screenshot placeholder: docs/screenshots/rovo-agent.png -->
 
 ## For judges
