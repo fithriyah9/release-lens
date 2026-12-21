@@ -129,7 +129,7 @@ follow-up created → score recovers → GO) in about ten minutes.
 
 ```bash
 npm install
-npm test          # 64 unit tests: rules, trend, gate, Teamwork Graph parsing + fallback, frontend load path
+npm test          # 65 unit tests: rules, trend, gate, Teamwork Graph parsing + fallback, frontend load path
 npm run build     # bundle the Custom UI (esbuild: entry.js + app.js + @forge/bridge -> src/frontend/app.bundle.js)
 forge lint        # 0 errors, 0 warnings
 forge deploy -e development
